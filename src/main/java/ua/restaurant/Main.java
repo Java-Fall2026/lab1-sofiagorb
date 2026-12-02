@@ -1,212 +1,116 @@
 package ua.restaurant;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import ua.restaurant.loader.AppConfig;
+import ua.restaurant.loader.DataLoader;
+import ua.restaurant.loader.LoadResult;
 import ua.restaurant.model.Customer;
 import ua.restaurant.model.Reservation;
 import ua.restaurant.model.ReservationStatus;
 import ua.restaurant.model.RestaurantOrder;
 import ua.restaurant.model.RestaurantTable;
 import ua.restaurant.model.TableZone;
-import ua.restaurant.util.RestaurantUtils;
+import ua.restaurant.repository.CustomerRepository;
+import ua.restaurant.repository.RestaurantOrderRepository;
+import ua.restaurant.storage.FileStorage;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.util.List;
 
 public class Main {
 
+    private static final Logger log = LoggerFactory.getLogger(Main.class);
+    private static final String CONFIG_RESOURCE = "app.properties";
+
     public static void main(String[] args) {
+        log.info("Starting Lab 6 demonstration: files, serialization, and validation");
 
-        // 1. Creating objects using record and enum
+        System.out.println("=== 1. Читання конфігурації з app.properties ===");
+        AppConfig config = AppConfig.loadFromClasspath(CONFIG_RESOURCE);
+        Path customersPath = config.getRequiredPath(AppConfig.KEY_CUSTOMERS_FILE);
+        Path ordersPath = config.getRequiredPath(AppConfig.KEY_ORDERS_FILE);
+        Path brokenPath = config.getRequiredPath(AppConfig.KEY_BROKEN_FILE);
+        Path outputOrdersPath = config.getRequiredPath(AppConfig.KEY_OUTPUT_ORDERS_FILE);
 
-        Customer customer = Customer.of(
-                " +380671234567 ",
-                "sofia",
-                "sofia@EXAMPLE.COM"
-        );
+        System.out.println("Файл клієнтів: " + customersPath);
+        System.out.println("Файл замовлень: " + ordersPath);
+        System.out.println("Пошкоджений файл: " + brokenPath);
+        System.out.println("Вихідний файл для збереження: " + outputOrdersPath);
 
-        RestaurantTable table = new RestaurantTable(
-                15,
+        CustomerRepository customerRepo = new CustomerRepository();
+        RestaurantOrderRepository orderRepo = new RestaurantOrderRepository();
+
+        FileStorage<Customer> customerStorage = new FileStorage<>(Customer.class);
+        FileStorage<RestaurantOrder> orderStorage = new FileStorage<>(RestaurantOrder.class);
+
+        DataLoader<Customer> customerLoader = new DataLoader<>(customerStorage);
+        DataLoader<RestaurantOrder> orderLoader = new DataLoader<>(orderStorage);
+
+        System.out.println("\n=== 2. Завантаження файлу клієнтів (JSON) ===");
+        LoadResult customersResult = customerLoader.loadInto(customersPath, customerRepo);
+        printLoadSummary(customersResult);
+
+        System.out.println("\n=== 3. Завантаження файлу замовлень (YAML) ===");
+        LoadResult ordersResult = orderLoader.loadInto(ordersPath, orderRepo);
+        printLoadSummary(ordersResult);
+
+        System.out.println("\n=== 4. Спроба завантажити пошкоджений файл broken.json ===");
+        CustomerRepository tempBrokenRepo = new CustomerRepository();
+        LoadResult brokenResult = customerLoader.loadInto(brokenPath, tempBrokenRepo);
+        printLoadSummary(brokenResult);
+
+        System.out.println("\n=== 5. Зміна вмісту репозиторію та збереження у новий YAML-файл ===");
+        Customer newCustomer = Customer.of("+380509998877", "Вікторія Мельничук", "viktoriia.m@gmail.com");
+        customerRepo.add(newCustomer);
+
+        RestaurantTable vipTable = new RestaurantTable(15, 6, TableZone.VIP);
+        Reservation newReservation = new Reservation(
+                newCustomer,
+                vipTable,
+                LocalDate.of(2026, 12, 1),
+                LocalTime.of(19, 0),
+                LocalTime.of(21, 30),
                 4,
-                TableZone.TERRACE
+                ReservationStatus.CONFIRMED
         );
+        RestaurantOrder newOrder = RestaurantOrder.of("ORD-999", newReservation, 2100.00, 150.00);
+        orderRepo.add(newOrder);
+        orderRepo.removeByIdentity("ORD-109");
 
-        Reservation reservation = new Reservation(
-                customer,
-                table,
-                LocalDate.of(2026, 9, 25),
-                LocalTime.of(18, 0),
-                LocalTime.of(20, 30),
-                3,
-                ReservationStatus.PENDING
-        );
-
-        RestaurantOrder order = RestaurantOrder.of(
-                "ORD-501",
-                reservation,
-                1200.0,
-                150.0
-        );
-
-        // 2. Record component access
-
-        System.out.println("=== RECORD COMPONENTS ===");
-        System.out.println("Customer phone: " + customer.phone());
-        System.out.println("Customer name: " + customer.name());
-        System.out.println("Customer email: " + customer.email());
-
-        System.out.println("Table number: " + table.tableNumber());
-        System.out.println("Table capacity: " + table.capacity());
-        System.out.println("Table zone: " + table.zone());
-        System.out.println();
-
-        // 3. Enum values(), field and valueOf()
-
-        System.out.println("=== ENUM ===");
-
-        System.out.println("Reservation statuses:");
-
-        for (ReservationStatus status : ReservationStatus.values()) {
-            System.out.println(status);
+        System.out.println("Кількість замовлень у репозиторії після змін: " + orderRepo.size());
+        try {
+            orderStorage.save(outputOrdersPath, orderRepo.findAll());
+            System.out.println("Успішно збережено оновлений список замовлень у: " + outputOrdersPath);
+        } catch (IOException e) {
+            log.error("Failed to save updated orders to '{}'", outputOrdersPath, e);
+            throw new IllegalStateException("Cannot save orders file", e);
         }
 
-        System.out.println(
-                "Terrace price coefficient: "
-                        + TableZone.TERRACE.getPriceCoefficient()
-        );
+        System.out.println("\n=== 6. Повторне завантаження збереженого файлу та перевірка збігу ===");
+        RestaurantOrderRepository reloadedRepo = new RestaurantOrderRepository();
+        LoadResult reloadResult = orderLoader.loadInto(outputOrdersPath, reloadedRepo);
+        printLoadSummary(reloadResult);
 
-        try {
-            ReservationStatus.valueOf("UNKNOWN");
-        } catch (IllegalArgumentException e) {
-            System.out.println(
-                    "Invalid enum value: " + e.getMessage()
-            );
-        }
+        List<RestaurantOrder> originalOrders = orderRepo.findAll();
+        List<RestaurantOrder> reloadedOrders = reloadedRepo.findAll();
+        boolean matches = originalOrders.equals(reloadedOrders);
+        System.out.println("Вміст оригінального та повторно завантаженого репозиторіїв збігається: " + matches);
 
-        System.out.println();
+        log.info("Completed Lab 6 demonstration");
+    }
 
-        // 4. Switch expressions
-
-        System.out.println("=== SWITCH EXPRESSIONS ===");
-
-        System.out.println(
-                "Zone description: "
-                        + RestaurantUtils.zoneDescription(table.zone())
-        );
-
-        System.out.println(
-                "Available action: "
-                        + RestaurantUtils.availableAction(
-                                reservation.getStatus()
-                        )
-        );
-
-        System.out.println();
-
-        // 5. Invalid record data
-
-        System.out.println("=== INVALID RECORD DATA ===");
-
-        try {
-            Customer.of(
-                    "",
-                    "Test",
-                    "test@example.com"
-            );
-        } catch (IllegalArgumentException e) {
-            System.out.println(
-                    "Invalid Customer: " + e.getMessage()
-            );
-        }
-
-        try {
-            new RestaurantTable(
-                    0,
-                    4,
-                    TableZone.VIP
-            );
-        } catch (IllegalArgumentException e) {
-            System.out.println(
-                    "Invalid RestaurantTable: " + e.getMessage()
-            );
-        }
-
-        System.out.println();
-
-        // 6. Two equal record objects
-
-        System.out.println("=== RECORD EQUALS AND HASHCODE ===");
-
-        Customer sameCustomer = Customer.of(
-                " +380671234567 ",
-                "sofia",
-                "Sofia@EXAMPLE.COM"
-        );
-
-        System.out.println(
-                "customer == sameCustomer: "
-                        + (customer == sameCustomer)
-        );
-        System.out.println(
-                "customer.equals(sameCustomer): "
-                        + customer.equals(sameCustomer)
-        );
-
-        System.out.println(
-                "customer.hashCode(): "
-                        + customer.hashCode()
-        );
-
-        System.out.println(
-                "sameCustomer.hashCode(): "
-                        + sameCustomer.hashCode()
-        );
-
-        System.out.println();
-
-        // 7. Generated record toString()
-
-        System.out.println("=== RECORD TOSTRING ===");
-
-        System.out.println(customer);
-        System.out.println(table);
-
-        System.out.println();
-
-        // 8. Existing computed methods
-
-        System.out.println("=== COMPUTED METHODS ===");
-
-        System.out.println(
-                "Reservation duration: "
-                        + RestaurantUtils.durationMinutes(reservation)
-                        + " minutes"
-        );
-
-        System.out.println(
-                "Final order amount: "
-                        + RestaurantUtils.formatMoney(
-                                RestaurantUtils.finalAmount(order)
-                        )
-        );
-
-        System.out.println();
-
-        // 9. Mutable fields in regular classes
-
-        System.out.println("=== MUTABLE FIELDS ===");
-
-        reservation.setStatus(ReservationStatus.CONFIRMED);
-
-        System.out.println(
-                "Status after setter: "
-                        + reservation.getStatus()
-        );
-
-        try {
-            order.setDiscountAmount(2000.0);
-        } catch (IllegalArgumentException e) {
-            System.out.println(
-                    "Invalid discount: " + e.getMessage()
-            );
+    private static void printLoadSummary(LoadResult result) {
+        System.out.printf("Джерело: %s | Прочитано: %d | Додано: %d | Відкинуто: %d%n",
+                result.source(), result.totalRead(), result.addedCount(), result.rejectedCount());
+        if (!result.rejected().isEmpty()) {
+            System.out.println("Відкинуті записи:");
+            for (LoadResult.RejectedRecord rejected : result.rejected()) {
+                System.out.println("  - " + rejected);
+            }
         }
     }
 }
