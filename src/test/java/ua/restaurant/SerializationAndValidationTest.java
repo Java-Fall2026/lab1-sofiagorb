@@ -20,7 +20,6 @@ import ua.restaurant.model.RestaurantOrder;
 import ua.restaurant.model.RestaurantTable;
 import ua.restaurant.model.TableZone;
 import ua.restaurant.repository.CustomerRepository;
-import ua.restaurant.repository.RestaurantOrderRepository;
 import ua.restaurant.storage.FileStorage;
 
 import java.io.IOException;
@@ -166,16 +165,16 @@ class SerializationAndValidationTest {
     }
 
     @Test
-    @DisplayName("DataLoader adds only valid records to repository and reports invalid ones in LoadResult")
-    void loaderFiltersInvalidRecordsAndReportsViolations() throws IOException {
+    @DisplayName("DataLoader groups all violations of a single invalid record into one RejectedRecord")
+    void loaderFiltersInvalidRecordsAndGroupsViolationsPerRecord() throws IOException {
         FileStorage<Customer> storage = new FileStorage<>(Customer.class);
         DataLoader<Customer> loader = new DataLoader<>(storage, validator);
         CustomerRepository repo = new CustomerRepository();
         Path file = tempDir.resolve("mixed_customers.json");
         List<Customer> records = List.of(
                 Customer.of("+380501112233", "Olena Koval", "olena@gmail.com"),
-                Customer.of("bad-phone", "Invalid Phone", "bad@gmail.com"),
-                Customer.of("+380672223344", "Andriy Melnyk", "not-an-email")
+                Customer.of("bad-phone", " ", "not-an-email"),
+                Customer.of("+380672223344", "Andriy Melnyk", "bad-email")
         );
         storage.save(file, records);
 
@@ -185,6 +184,10 @@ class SerializationAndValidationTest {
         assertEquals(1, result.addedCount());
         assertEquals(2, result.rejectedCount());
         assertEquals(1, repo.size());
+
+        LoadResult.RejectedRecord secondRecord = result.rejected().getFirst();
+        assertEquals(2, secondRecord.recordNumber());
+        assertTrue(secondRecord.violations().size() >= 3);
     }
 
     @Test
@@ -206,7 +209,7 @@ class SerializationAndValidationTest {
         assertEquals(2, result.totalRead());
         assertEquals(1, result.addedCount());
         assertEquals(1, result.rejectedCount());
-        assertEquals("identity", result.rejected().getFirst().field());
+        assertEquals("identity", result.rejected().getFirst().violations().getFirst().field());
     }
 
     @Test
