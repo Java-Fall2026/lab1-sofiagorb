@@ -6,40 +6,30 @@ import ua.restaurant.loader.AppConfig;
 import ua.restaurant.loader.DataLoader;
 import ua.restaurant.loader.LoadResult;
 import ua.restaurant.model.Customer;
-import ua.restaurant.model.Reservation;
-import ua.restaurant.model.ReservationStatus;
 import ua.restaurant.model.RestaurantOrder;
-import ua.restaurant.model.RestaurantTable;
-import ua.restaurant.model.TableZone;
 import ua.restaurant.repository.CustomerRepository;
 import ua.restaurant.repository.RestaurantOrderRepository;
 import ua.restaurant.storage.FileStorage;
+import ua.restaurant.web.ApiServer;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.time.LocalDate;
-import java.time.LocalTime;
-import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class Main {
 
     private static final Logger log = LoggerFactory.getLogger(Main.class);
     private static final String CONFIG_RESOURCE = "app.properties";
 
-    public static void main(String[] args) {
-        log.info("Starting Lab 6 demonstration: files, serialization, and validation");
+    public static void main(String[] args) throws IOException {
+        log.info("Starting Restaurant REST API application");
 
-        System.out.println("=== 1. Читання конфігурації з app.properties ===");
         AppConfig config = AppConfig.loadFromClasspath(CONFIG_RESOURCE);
+        int port = config.getInt(AppConfig.KEY_SERVER_PORT, 8080);
         Path customersPath = config.getRequiredPath(AppConfig.KEY_CUSTOMERS_FILE);
         Path ordersPath = config.getRequiredPath(AppConfig.KEY_ORDERS_FILE);
-        Path brokenPath = config.getRequiredPath(AppConfig.KEY_BROKEN_FILE);
+        Path outputCustomersPath = config.getRequiredPath(AppConfig.KEY_OUTPUT_CUSTOMERS_FILE);
         Path outputOrdersPath = config.getRequiredPath(AppConfig.KEY_OUTPUT_ORDERS_FILE);
-
-        System.out.println("Файл клієнтів: " + customersPath);
-        System.out.println("Файл замовлень: " + ordersPath);
-        System.out.println("Пошкоджений файл: " + brokenPath);
-        System.out.println("Вихідний файл для збереження: " + outputOrdersPath);
 
         CustomerRepository customerRepo = new CustomerRepository();
         RestaurantOrderRepository orderRepo = new RestaurantOrderRepository();
@@ -50,64 +40,48 @@ public class Main {
         DataLoader<Customer> customerLoader = new DataLoader<>(customerStorage);
         DataLoader<RestaurantOrder> orderLoader = new DataLoader<>(orderStorage);
 
-        System.out.println("\n=== 2. Завантаження файлу клієнтів (JSON) ===");
         LoadResult customersResult = customerLoader.loadInto(customersPath, customerRepo);
         printLoadSummary(customersResult);
 
-        System.out.println("\n=== 3. Завантаження файлу замовлень (YAML) ===");
         LoadResult ordersResult = orderLoader.loadInto(ordersPath, orderRepo);
         printLoadSummary(ordersResult);
 
-        System.out.println("\n=== 4. Спроба завантажити пошкоджений файл broken.json ===");
-        CustomerRepository tempBrokenRepo = new CustomerRepository();
-        LoadResult brokenResult = customerLoader.loadInto(brokenPath, tempBrokenRepo);
-        printLoadSummary(brokenResult);
+        ApiServer server = new ApiServer(port, customerRepo, orderRepo);
+        AtomicBoolean savedOnShutdown = new AtomicBoolean(false);
 
-        System.out.println("\n=== 5. Зміна вмісту репозиторію та збереження у новий YAML-файл ===");
-        Customer newCustomer = Customer.of("+380509998877", "Вікторія Мельничук", "viktoriia.m@gmail.com");
-        customerRepo.add(newCustomer);
+        Runnable saveAll = () -> {
+            if (savedOnShutdown.compareAndSet(false, true)) {
+                try {
+                    customerStorage.save(outputCustomersPath, customerRepo.findAll());
+                    orderStorage.save(outputOrdersPath, orderRepo.findAll());
+                    log.info("Saved repositories to '{}' and '{}'", outputCustomersPath, outputOrdersPath);
+                } catch (IOException e) {
+                    log.error("Failed to save repositories on shutdown", e);
+                }
+            }
+        };
 
-        RestaurantTable vipTable = new RestaurantTable(15, 6, TableZone.VIP);
-        Reservation newReservation = new Reservation(
-                newCustomer,
-                vipTable,
-                LocalDate.of(2026, 12, 1),
-                LocalTime.of(19, 0),
-                LocalTime.of(21, 30),
-                4,
-                ReservationStatus.CONFIRMED
-        );
-        RestaurantOrder newOrder = RestaurantOrder.of("ORD-999", newReservation, 2100.00, 150.00);
-        orderRepo.add(newOrder);
-        orderRepo.removeByIdentity("ORD-109");
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            server.stop();
+            saveAll.run();
+        }));
 
-        System.out.println("Кількість замовлень у репозиторії після змін: " + orderRepo.size());
-        try {
-            orderStorage.save(outputOrdersPath, orderRepo.findAll());
-            System.out.println("Успішно збережено оновлений список замовлень у: " + outputOrdersPath);
-        } catch (IOException e) {
-            log.error("Failed to save updated orders to '{}'", outputOrdersPath, e);
-            throw new IllegalStateException("Cannot save orders file", e);
-        }
+        server.start();
+        String baseUrl = "http://localhost:" + server.port();
+        System.out.println("Сервер запущено за адресою: " + baseUrl);
+        System.out.println("Ендпоінти: " + baseUrl + "/api/customers та " + baseUrl + "/api/orders");
+        System.out.println("Натисніть Enter для зупинки сервера та збереження даних...");
 
-        System.out.println("\n=== 6. Повторне завантаження збереженого файлу та перевірка збігу ===");
-        RestaurantOrderRepository reloadedRepo = new RestaurantOrderRepository();
-        LoadResult reloadResult = orderLoader.loadInto(outputOrdersPath, reloadedRepo);
-        printLoadSummary(reloadResult);
-
-        List<RestaurantOrder> originalOrders = orderRepo.findAll();
-        List<RestaurantOrder> reloadedOrders = reloadedRepo.findAll();
-        boolean matches = originalOrders.equals(reloadedOrders);
-        System.out.println("Вміст оригінального та повторно завантаженого репозиторіїв збігається: " + matches);
-
-        log.info("Completed Lab 6 demonstration");
+        System.in.read();
+        server.stop();
+        saveAll.run();
+        log.info("Application shut down cleanly");
     }
 
     private static void printLoadSummary(LoadResult result) {
         System.out.printf("Джерело: %s | Прочитано: %d | Додано: %d | Відкинуто: %d%n",
                 result.source(), result.totalRead(), result.addedCount(), result.rejectedCount());
         if (!result.rejected().isEmpty()) {
-            System.out.println("Відкинуті записи:");
             for (LoadResult.RejectedRecord rejected : result.rejected()) {
                 System.out.println("  - " + rejected);
             }

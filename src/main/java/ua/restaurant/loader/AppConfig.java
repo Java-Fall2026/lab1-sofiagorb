@@ -13,9 +13,11 @@ public class AppConfig {
 
     private static final Logger log = LoggerFactory.getLogger(AppConfig.class);
 
+    public static final String KEY_SERVER_PORT = "server.port";
     public static final String KEY_CUSTOMERS_FILE = "data.customers.file";
     public static final String KEY_ORDERS_FILE = "data.orders.file";
     public static final String KEY_BROKEN_FILE = "data.broken.file";
+    public static final String KEY_OUTPUT_CUSTOMERS_FILE = "data.output.customers.file";
     public static final String KEY_OUTPUT_ORDERS_FILE = "data.output.orders.file";
 
     private final Properties properties;
@@ -47,5 +49,17 @@ public class AppConfig {
             throw new IllegalArgumentException("Missing required property key: " + key);
         }
         return Path.of(value.trim());
+    }
+
+    public int getInt(String key, int defaultValue) {
+        String value = properties.getProperty(key);
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Invalid integer property '" + key + "': " + value, e);
+        }
     }
 }
