@@ -48,7 +48,7 @@ public class DataLoader<T> {
             rawItems = storage.load(file);
         } catch (IOException | RuntimeException e) {
             log.error("Failed to read data file '{}': {}", file, e.getMessage());
-            LoadResult.RejectedRecord fileError = new LoadResult.RejectedRecord(
+            LoadResult.RejectedRecord fileError = LoadResult.RejectedRecord.ofSingle(
                     0,
                     "file",
                     "Помилка читання файлу '" + file + "': " + e.getMessage()
@@ -67,29 +67,26 @@ public class DataLoader<T> {
             T item = rawItems.get(i);
 
             if (item == null) {
-                LoadResult.RejectedRecord nullRejection = new LoadResult.RejectedRecord(
+                rejected.add(LoadResult.RejectedRecord.ofSingle(
                         recordNumber,
                         "record",
                         "Запис порожній (null)"
-                );
-                rejected.add(nullRejection);
+                ));
                 continue;
             }
 
             Set<ConstraintViolation<T>> violations = validator.validate(item);
             if (!violations.isEmpty()) {
-                List<ConstraintViolation<T>> sortedViolations = violations.stream()
-                        .sorted(Comparator.comparing(v -> v.getPropertyPath().toString()))
+                List<LoadResult.FieldViolation> recordViolations = violations.stream()
+                        .sorted(Comparator.comparing((ConstraintViolation<T> v) -> v.getPropertyPath().toString())
+                                .thenComparing(ConstraintViolation::getMessage))
+                        .map(violation -> {
+                            String path = violation.getPropertyPath().toString();
+                            String fieldName = path.isEmpty() ? "object" : path;
+                            return new LoadResult.FieldViolation(fieldName, violation.getMessage());
+                        })
                         .toList();
-                for (ConstraintViolation<T> violation : sortedViolations) {
-                    String path = violation.getPropertyPath().toString();
-                    String fieldName = path.isEmpty() ? "object" : path;
-                    rejected.add(new LoadResult.RejectedRecord(
-                            recordNumber,
-                            fieldName,
-                            violation.getMessage()
-                    ));
-                }
+                rejected.add(new LoadResult.RejectedRecord(recordNumber, recordViolations));
                 continue;
             }
 
@@ -97,13 +94,14 @@ public class DataLoader<T> {
                 repository.add(item);
                 addedCount++;
             } catch (DuplicateIdentityException dupEx) {
-                rejected.add(new LoadResult.RejectedRecord(
+                rejected.add(LoadResult.RejectedRecord.ofSingle(
                         recordNumber,
                         "identity",
                         "Дублікат ідентичності: " + dupEx.getMessage()
                 ));
             }
         }
+
         LoadResult result = new LoadResult(file.toString(), rawItems.size(), addedCount, rejected);
         log.info("File '{}' summary: read={}, added={}, rejected={}",
                 file, result.totalRead(), result.addedCount(), result.rejectedCount());
