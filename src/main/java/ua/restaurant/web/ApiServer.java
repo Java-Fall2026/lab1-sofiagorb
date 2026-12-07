@@ -1,6 +1,8 @@
 package ua.restaurant.web;
 
 import jakarta.servlet.DispatcherType;
+import jakarta.validation.Validation;
+import jakarta.validation.ValidatorFactory;
 import org.eclipse.jetty.ee10.servlet.FilterHolder;
 import org.eclipse.jetty.ee10.servlet.ServletContextHandler;
 import org.eclipse.jetty.ee10.servlet.ServletHolder;
@@ -20,6 +22,7 @@ public class ApiServer {
 
     private final Server server;
     private final ServerConnector connector;
+    private final ValidatorFactory validatorFactory;
 
     public ApiServer(
             int requestedPort,
@@ -28,6 +31,12 @@ public class ApiServer {
     ) {
         Objects.requireNonNull(customerRepository, "CustomerRepository must not be null");
         Objects.requireNonNull(orderRepository, "RestaurantOrderRepository must not be null");
+
+        this.validatorFactory = Validation.buildDefaultValidatorFactory();
+        JsonSupport jsonSupport = new JsonSupport(
+                JsonSupport.createJsonMapper(),
+                validatorFactory.getValidator()
+        );
 
         this.server = new Server();
         this.connector = new ServerConnector(server);
@@ -39,10 +48,11 @@ public class ApiServer {
 
         EnumSet<DispatcherType> dispatchers = EnumSet.of(DispatcherType.REQUEST);
         context.addFilter(new FilterHolder(new RequestLoggingFilter()), "/*", dispatchers);
-        context.addFilter(new FilterHolder(new ErrorHandlingFilter()), "/*", dispatchers);
+        context.addFilter(new FilterHolder(new ErrorHandlingFilter(jsonSupport)), "/*", dispatchers);
 
-        context.addServlet(new ServletHolder(new CustomerServlet(customerRepository)), "/api/customers/*");
-        context.addServlet(new ServletHolder(new OrderServlet(orderRepository)), "/api/orders/*");
+        context.addServlet(new ServletHolder(new CustomerServlet(customerRepository, jsonSupport)), "/api/customers/*");
+        context.addServlet(new ServletHolder(new OrderServlet(orderRepository, jsonSupport)), "/api/orders/*");
+        context.addServlet(new ServletHolder(new FallbackServlet()), "/");
 
         this.server.setHandler(context);
     }
@@ -64,6 +74,8 @@ public class ApiServer {
         } catch (Exception e) {
             log.error("Failed to stop ApiServer", e);
             throw new IllegalStateException("Failed to stop ApiServer", e);
+        } finally {
+            validatorFactory.close();
         }
     }
 

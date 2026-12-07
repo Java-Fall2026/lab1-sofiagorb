@@ -192,3 +192,27 @@ Jackson під час десеріалізації JSON/YAML спочатку с
 - У GenericRepository внутрішня мапа storage захищена блокуванням ReentrantReadWriteLock.
 - Операції читання (findByIdentity, findAll, findAllSorted, size) використовують readLock(), що дозволяє паралельно обслуговувати багато GET-запитів.
 - Операції запису (add, addIfAbsent, replace, removeByIdentity) виконують перевірку наявності ключа та модифікацію атомарно під writeLock(). Завдяки цьому два одночасні POST-запити з однаковою identity гарантовано завершуються одним 201 Created і одним 409 Conflict.
+
+## REST API Ендпоінти (ЛР №7)
+
+### Клієнти (/api/customers)
+
+| Метод | Шлях | Параметри запиту | Коди статусів |
+| :--- | :--- | :--- | :--- |
+| GET | /api/customers | name, domain, minPhone, maxPhone, sort (phone, name, email), order (ASC, DESC), limit, offset | 200, 400 |
+| GET | /api/customers/{phone} | — | 200, 404 |
+| GET | /api/customers/top-domains | limit (за замовчуванням 5) | 200, 400 |
+| POST | /api/customers | — (JSON тіло запиту) | 201, 400, 409, 415 |
+| PUT | /api/customers/{phone} | — (JSON тіло запиту) | 200, 400, 404, 415 |
+| DELETE | /api/customers/{phone} | — | 204, 404 |
+
+### Замовлення (/api/orders)
+
+| Метод | Шлях | Параметри запиту | Коди статусів |
+| :--- | :--- | :--- | :--- |
+| GET | /api/orders | customerName, status, minAmount, maxAmount, sort (orderId, totalAmount, discountAmount, date), order (ASC, DESC), limit, offset | 200, 400 |
+| GET | /api/orders/{orderId} | — | 200, 404 |
+| GET | /api/orders/stats | — | 200 |
+| POST | /api/orders | — (JSON тіло запиту) | 201, 400, 409, 415 |
+| PUT | /api/orders/{orderId} | — (JSON тіло запиту) | 200, 400, 404, 415 |
+| DELETE | /api/orders/{orderId} | — | 204, 404 |

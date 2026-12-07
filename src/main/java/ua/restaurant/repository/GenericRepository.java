@@ -11,7 +11,6 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -94,22 +93,22 @@ public class GenericRepository<T> {
         }
     }
 
-    public T replace(T item) {
+    public boolean replace(T item) {
         String id = validateAndExtractId(item);
         lock.writeLock().lock();
         try {
             if (!storage.containsKey(id)) {
-                String message = String.format("Item with identity '%s' not found in repository '%s'", id, name);
-                log.warn(message);
-                throw new NoSuchElementException(message);
+                log.warn("Item with identity '{}' not found in repository '{}'", id, name);
+                return false;
             }
             storage.put(id, item);
             log.info("Replaced item with identity '{}' in repository '{}'", id, name);
-            return item;
+            return true;
         } finally {
             lock.writeLock().unlock();
         }
     }
+
     public Optional<T> findByIdentity(String identity) {
         if (identity == null || identity.isBlank()) {
             log.warn("Search called with null or blank identity in repository '{}'", name);

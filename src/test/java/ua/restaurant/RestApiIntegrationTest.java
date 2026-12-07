@@ -32,6 +32,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -106,7 +107,7 @@ class RestApiIntegrationTest {
                 """;
 
         HttpRequest postReq = HttpRequest.newBuilder(URI.create(baseUrl + "/api/customers"))
-                .header("Content-Type", "application/json")
+        .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(newJson, StandardCharsets.UTF_8))
                 .build();
         HttpResponse<String> postResp = client.send(postReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
@@ -147,6 +148,65 @@ class RestApiIntegrationTest {
     }
 
     @Test
+    void cyrillicTextIsPreservedThroughPostAndGet() throws Exception {
+        String payload = """
+                {
+                  "phone": "+380504444444",
+                  "name": "Софія Мельник",
+                  "email": "sofia@gmail.com"
+                }
+                """;
+
+        HttpRequest postReq = HttpRequest.newBuilder(URI.create(baseUrl + "/api/customers"))
+                .header("Content-Type", "application/json; charset=UTF-8")
+                .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
+                .build();
+        HttpResponse<String> postResp = client.send(postReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertEquals(201, postResp.statusCode());
+        String location = postResp.headers().firstValue("Location").orElseThrow();
+
+        HttpRequest getReq = HttpRequest.newBuilder(URI.create(baseUrl + location))
+                .GET()
+                .build();
+        HttpResponse<String> getResp = client.send(getReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertEquals(200, getResp.statusCode());
+        assertTrue(getResp.headers().firstValue("Content-Type").orElse("").contains("application/json"));
+
+        String actualName = mapper.readTree(getResp.body()).get("name").asText();
+        assertTrue("Софія Мельник".equalsIgnoreCase(actualName));
+        assertFalse(actualName.contains("?"));
+    }
+
+    @Test
+    void unknownPathReturns404InApiErrorFormat() throws Exception {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/api/unknown"))
+                .GET()
+                .build();
+        HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertEquals(404, resp.statusCode());
+        assertTrue(resp.headers().firstValue("Content-Type").orElse("").contains("application/json"));
+        JsonNode error = mapper.readTree(resp.body());
+        assertEquals(404, error.get("status").asInt());
+        assertEquals("Not Found", error.get("error").asText());
+        assertEquals("/api/unknown", error.get("path").asText());
+        assertNotNull(error.get("message"));
+        assertFalse(error.has("timestamp"));
+    }
+
+    @Test
+    void unsupportedHttpMethodReturns405InApiErrorFormat() throws Exception {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/api/customers"))
+                .method("PATCH", HttpRequest.BodyPublishers.ofString("{}"))
+                .build();
+
+        HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertEquals(405, resp.statusCode());
+        JsonNode error = mapper.readTree(resp.body());
+        assertEquals(405, error.get("status").asInt());
+        assertEquals("Method Not Allowed", error.get("error").asText());
+    }
+
+    @Test
     void postInvalidCustomerReturns400WithAllViolations() throws Exception {
         String invalidJson = """
                 {
@@ -167,6 +227,7 @@ class RestApiIntegrationTest {
         JsonNode error = mapper.readTree(resp.body());
         assertEquals(400, error.get("status").asInt());
         assertEquals(3, error.get("violations").size());
+        assertFalse(error.has("timestamp"));
     }
 
     @Test
@@ -195,14 +256,18 @@ class RestApiIntegrationTest {
                   "discountAmount": 600.0
                 }
                 """;
-                HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/api/orders"))
+
+        HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/api/orders"))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(invalidOrderJson, StandardCharsets.UTF_8))
                 .build();
 
         HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         assertEquals(400, resp.statusCode());
-        assertTrue(resp.body().contains("violations"));
+        JsonNode error = mapper.readTree(resp.body());
+        assertEquals(400, error.get("status").asInt());
+        assertEquals("Bad Request", error.get("error").asText());
+        assertFalse(error.has("timestamp"));
     }
 
     @Test
@@ -214,7 +279,6 @@ class RestApiIntegrationTest {
                   "email": "dup@gmail.com"
                 }
                 """;
-
         HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/api/customers"))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(duplicateJson, StandardCharsets.UTF_8))
@@ -293,6 +357,7 @@ class RestApiIntegrationTest {
         HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         assertEquals(404, resp.statusCode());
     }
+
     @Test
     void sortingFilteringAndPaginationWorkCorrectly() throws Exception {
         HttpRequest sortedReq = HttpRequest.newBuilder(
@@ -304,7 +369,6 @@ class RestApiIntegrationTest {
         JsonNode list = mapper.readTree(sortedResp.body());
         assertEquals(1, list.size());
         assertTrue("Богдан Шевченко".equalsIgnoreCase(list.get(0).get("name").asText()));
-
         String cyrillicQuery = URLEncoder.encode("Анна", StandardCharsets.UTF_8);
         HttpRequest filterReq = HttpRequest.newBuilder(
                         URI.create(baseUrl + "/api/customers?name=" + cyrillicQuery))

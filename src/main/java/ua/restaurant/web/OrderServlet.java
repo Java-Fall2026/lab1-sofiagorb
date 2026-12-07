@@ -1,5 +1,6 @@
 package ua.restaurant.web;
 
+import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -15,7 +16,6 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
 
@@ -25,10 +25,34 @@ public class OrderServlet extends HttpServlet {
             "customerName", "status", "minAmount", "maxAmount", "sort", "order", "limit", "offset"
     );
 
-    private final RestaurantOrderRepository repository;
+    private static final Map<String, Comparator<RestaurantOrder>> SORT_COMPARATORS = Map.of(
+            "orderid", Comparator.comparing(RestaurantOrder::getOrderId),
+            "id", Comparator.comparing(RestaurantOrder::getOrderId),
+            "totalamount", Comparator.comparingDouble(RestaurantOrder::getTotalAmount),
+            "amount", Comparator.comparingDouble(RestaurantOrder::getTotalAmount),
+            "discountamount", Comparator.comparingDouble(RestaurantOrder::getDiscountAmount),
+            "discount", Comparator.comparingDouble(RestaurantOrder::getDiscountAmount),
+            "date", Comparator.comparing(o -> o.getReservation().getReservationDate()),
+            "reservationdate", Comparator.comparing(o -> o.getReservation().getReservationDate())
+    );
 
-    public OrderServlet(RestaurantOrderRepository repository) {
+    private final RestaurantOrderRepository repository;
+    private final JsonSupport jsonSupport;
+
+    public OrderServlet(RestaurantOrderRepository repository, JsonSupport jsonSupport) {
         this.repository = Objects.requireNonNull(repository, "RestaurantOrderRepository must not be null");
+        this.jsonSupport = Objects.requireNonNull(jsonSupport, "JsonSupport must not be null");
+    }
+
+    @Override
+    protected void service(HttpServletRequest req, HttpServletResponse resp) throws ServletException, IOException {
+        switch (req.getMethod()) {
+            case "GET" -> doGet(req, resp);
+            case "POST" -> doPost(req, resp);
+            case "PUT" -> doPut(req, resp);
+            case "DELETE" -> doDelete(req, resp);
+            default -> throw new MethodNotAllowedException("HTTP-метод '" + req.getMethod() + "' не підтримується");
+        }
     }
 
     @Override
@@ -41,15 +65,15 @@ public class OrderServlet extends HttpServlet {
                     "totalRevenue", repository.calculateTotalRevenue(),
                     "countByStatus", repository.countByReservationStatus()
             );
-            JsonSupport.write(resp, 200, stats);
+            jsonSupport.write(resp, 200, stats);
             return;
         }
 
         if (segment != null) {
             String normalizedId = segment.toUpperCase(Locale.ROOT);
             RestaurantOrder order = repository.findByIdentity(normalizedId)
-                    .orElseThrow(() -> new NoSuchElementException("Order not found: " + segment));
-            JsonSupport.write(resp, 200, order);
+                    .orElseThrow(() -> new NotFoundException("Замовлення з ідентифікатором '" + segment + "' не знайдено"));
+            jsonSupport.write(resp, 200, order);
             return;
         }
 
@@ -63,53 +87,55 @@ public class OrderServlet extends HttpServlet {
         List<RestaurantOrder> items = filterOrders(customerName, statusParam, minAmountParam, maxAmountParam);
         items = sortOrders(items, req.getParameter("sort"), req.getParameter("order"));
         items = ServletUtils.paginate(items, req.getParameter("limit"), req.getParameter("offset"));
-
-        JsonSupport.write(resp, 200, items);
+        jsonSupport.write(resp, 200, items);
     }
 
     @Override
     protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws IOException {
         String segment = ServletUtils.extractPathSegment(req);
         if (segment != null) {
-            throw new MethodNotAllowedException("POST is not allowed on item path");
+            throw new MethodNotAllowedException("Метод POST не дозволено для конкретного ресурсу");
         }
 
-        RestaurantOrder order = JsonSupport.readValid(req, RestaurantOrder.class);
+        RestaurantOrder order = jsonSupport.readValid(req, RestaurantOrder.class);
         repository.add(order);
 
         String encodedId = URLEncoder.encode(repository.identityOf(order), StandardCharsets.UTF_8);
         resp.setHeader("Location", req.getRequestURI() + "/" + encodedId);
-        JsonSupport.write(resp, 201, order);
+        jsonSupport.write(resp, 201, order);
     }
 
     @Override
     protected void doPut(HttpServletRequest req, HttpServletResponse resp) throws IOException {
         String segment = ServletUtils.extractPathSegment(req);
         if (segment == null) {
-            throw new MethodNotAllowedException("PUT requires orderId in path");
+            throw new MethodNotAllowedException("Метод PUT потребує вказання ідентифікатора замовлення у шляху");
         }
 
-        RestaurantOrder order = JsonSupport.readValid(req, RestaurantOrder.class);
+        RestaurantOrder order = jsonSupport.readValid(req, RestaurantOrder.class);
         String bodyId = repository.identityOf(order);
         if (!segment.equalsIgnoreCase(bodyId)) {
-            throw new IllegalArgumentException(
-                    "Path identity '" + segment + "' does not match body identity '" + bodyId + "'"
+            throw new BadRequestException(
+                    "Ідентифікатор у шляху ('" + segment + "') не збігається з ідентифікатором у тілі запиту ('" + bodyId + "')"
             );
         }
 
-        RestaurantOrder updated = repository.replace(order);
-        JsonSupport.write(resp, 200, updated);
+        if (!repository.replace(order)) {
+            throw new NotFoundException("Замовлення з ідентифікатором '" + segment + "' не знайдено");
+        }
+        jsonSupport.write(resp, 200, order);
     }
+
     @Override
     protected void doDelete(HttpServletRequest req, HttpServletResponse resp) {
         String segment = ServletUtils.extractPathSegment(req);
         if (segment == null) {
-            throw new MethodNotAllowedException("DELETE requires orderId in path");
+            throw new MethodNotAllowedException("Метод DELETE потребує вказання ідентифікатора замовлення у шляху");
         }
 
         boolean removed = repository.removeByIdentity(segment.toUpperCase(Locale.ROOT));
         if (!removed) {
-            throw new NoSuchElementException("Order not found: " + segment);
+            throw new NotFoundException("Замовлення з ідентифікатором '" + segment + "' не знайдено");
         }
         resp.setStatus(204);
     }
@@ -117,7 +143,7 @@ public class OrderServlet extends HttpServlet {
     private void validateQueryParams(HttpServletRequest req) {
         for (String paramName : req.getParameterMap().keySet()) {
             if (!ALLOWED_PARAMS.contains(paramName)) {
-                throw new IllegalArgumentException("Unknown query parameter: '" + paramName + "'");
+                throw new BadRequestException("Невідомий параметр запиту: '" + paramName + "'");
             }
         }
     }
@@ -147,20 +173,22 @@ public class OrderServlet extends HttpServlet {
         }
 
         if (customerName != null) {
+            if (customerName.isBlank()) {
+                throw new BadRequestException("Параметр 'customerName' не може бути порожнім");
+            }
             return repository.findByCustomerNameContaining(customerName);
         }
 
         return repository.findAll();
     }
-
     private ReservationStatus parseStatus(String statusParam) {
         if (statusParam.isBlank()) {
-            throw new IllegalArgumentException("Parameter 'status' must not be blank");
+            throw new BadRequestException("Параметр 'status' не може бути порожнім");
         }
         try {
             return ReservationStatus.valueOf(statusParam.trim().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("Invalid status: '" + statusParam + "'");
+            throw new BadRequestException("Некоректний статус бронювання: '" + statusParam + "'");
         }
     }
 
@@ -168,11 +196,11 @@ public class OrderServlet extends HttpServlet {
         try {
             double parsed = Double.parseDouble(value.trim());
             if (Double.isNaN(parsed) || Double.isInfinite(parsed) || parsed < 0) {
-                throw new IllegalArgumentException("Parameter '" + paramName + "' must be >= 0");
+                throw new BadRequestException("Параметр '" + paramName + "' має бути >= 0");
             }
             return parsed;
         } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("Invalid number for parameter '" + paramName + "': " + value);
+            throw new BadRequestException("Параметр '" + paramName + "' має бути числом");
         }
     }
 
@@ -185,17 +213,10 @@ public class OrderServlet extends HttpServlet {
             return items;
         }
 
-        Comparator<RestaurantOrder> comparator = switch (sortParam.trim().toLowerCase(Locale.ROOT)) {
-            case "orderid", "id" -> Comparator.comparing(RestaurantOrder::getOrderId);
-            case "totalamount", "amount" -> Comparator.comparingDouble(RestaurantOrder::getTotalAmount);
-            case "discountamount", "discount" -> Comparator.comparingDouble(RestaurantOrder::getDiscountAmount);
-            case "date", "reservationdate" -> Comparator.comparing(
-                    o -> o.getReservation().getReservationDate()
-            );
-            default -> throw new IllegalArgumentException(
-                    "Invalid sort field: '" + sortParam + "'. Allowed: orderId, totalAmount, discountAmount, date"
-            );
-        };
+        Comparator<RestaurantOrder> comparator = SORT_COMPARATORS.get(sortParam.trim().toLowerCase(Locale.ROOT));
+        if (comparator == null) {
+            throw new BadRequestException("Некоректне поле сортування: '" + sortParam + "'. Дозволено: orderId, totalAmount, discountAmount, date");
+        }
 
         if (order == SortOrder.DESC) {
             comparator = comparator.reversed();

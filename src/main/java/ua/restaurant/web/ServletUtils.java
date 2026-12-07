@@ -33,7 +33,7 @@ public final class ServletUtils {
         try {
             return SortOrder.valueOf(orderParam.trim().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("Invalid order parameter: '" + orderParam + "'. Allowed: ASC, DESC");
+            throw new BadRequestException("Некоректний напрямок сортування: '" + orderParam + "'. Дозволено: ASC, DESC");
         }
     }
 
@@ -44,11 +44,11 @@ public final class ServletUtils {
         try {
             int parsed = Integer.parseInt(value.trim());
             if (parsed < 0) {
-                throw new IllegalArgumentException("Parameter '" + paramName + "' must be >= 0");
+                throw new BadRequestException("Параметр '" + paramName + "' має бути >= 0");
             }
             return parsed;
         } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("Invalid integer for parameter '" + paramName + "': " + value);
+            throw new BadRequestException("Параметр '" + paramName + "' має бути цілим числом");
         }
     }
 
@@ -56,7 +56,7 @@ public final class ServletUtils {
         int offset = parseNonNegativeInt(offsetParam, "offset", 0);
         int limit = parseNonNegativeInt(limitParam, "limit", Integer.MAX_VALUE);
         if (limitParam != null && !limitParam.isBlank() && limit == 0) {
-            throw new IllegalArgumentException("Parameter 'limit' must be > 0");
+            throw new BadRequestException("Параметр 'limit' має бути > 0");
         }
         if (offset >= items.size()) {
             return List.of();

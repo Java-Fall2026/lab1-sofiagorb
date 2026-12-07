@@ -1,8 +1,9 @@
 package ua.restaurant.web;
 
+import jakarta.servlet.Filter;
 import jakarta.servlet.FilterChain;
-import jakarta.servlet.ServletException;
-import jakarta.servlet.http.HttpFilter;
+import jakarta.servlet.ServletRequest;
+import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
@@ -12,51 +13,58 @@ import ua.restaurant.exception.UnsupportedMediaTypeException;
 import ua.restaurant.exception.ValidationException;
 
 import java.io.IOException;
-import java.util.NoSuchElementException;
+import java.util.List;
+import java.util.Objects;
 
-public class ErrorHandlingFilter extends HttpFilter {
+public class ErrorHandlingFilter implements Filter {
 
     private static final Logger log = LoggerFactory.getLogger(ErrorHandlingFilter.class);
 
+    private final JsonSupport jsonSupport;
+
+    public ErrorHandlingFilter(JsonSupport jsonSupport) {
+        this.jsonSupport = Objects.requireNonNull(jsonSupport, "JsonSupport must not be null");
+    }
+
     @Override
-    protected void doFilter(HttpServletRequest req, HttpServletResponse resp, FilterChain chain)
-            throws IOException, ServletException {
+    public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain) throws IOException {
+        HttpServletRequest req = (HttpServletRequest) request;
+        HttpServletResponse resp = (HttpServletResponse) response;
+        String path = req.getRequestURI();
+
         try {
-            chain.doFilter(req, resp);
+            chain.doFilter(request, response);
         } catch (ValidationException e) {
-            log.warn("Validation failed for {} {}: {}", req.getMethod(), req.getRequestURI(), e.getMessage());
+            List<ApiError.Violation> violations = e.getViolations().stream()
+                    .map(v -> new ApiError.Violation(v.field(), v.message()))
+                    .toList();
             ApiError error = ApiError.withViolations(
                     400,
                     "Bad Request",
-                    e.getMessage(),
-                    req.getRequestURI(),
-                    e.getViolations()
+                    "Помилка валідації вхідних даних",
+                    path,
+                    violations
             );
-            JsonSupport.write(resp, 400, error);
-        } catch (IllegalArgumentException e) {
-            log.warn("Bad request for {} {}: {}", req.getMethod(), req.getRequestURI(), e.getMessage());
-            ApiError error = ApiError.of(400, "Bad Request", e.getMessage(), req.getRequestURI());
-            JsonSupport.write(resp, 400, error);
-        } catch (NoSuchElementException e) {
-            log.warn("Resource not found for {} {}: {}", req.getMethod(), req.getRequestURI(), e.getMessage());
-            ApiError error = ApiError.of(404, "Not Found", e.getMessage(), req.getRequestURI());
-            JsonSupport.write(resp, 404, error);
+            jsonSupport.write(resp, 400, error);
+        } catch (BadRequestException e) {
+            ApiError error = ApiError.of(400, "Bad Request", e.getMessage(), path);
+            jsonSupport.write(resp, 400, error);
+        } catch (NotFoundException e) {
+            ApiError error = ApiError.of(404, "Not Found", e.getMessage(), path);
+            jsonSupport.write(resp, 404, error);
         } catch (MethodNotAllowedException e) {
-            log.warn("Method not allowed for {} {}: {}", req.getMethod(), req.getRequestURI(), e.getMessage());
-            ApiError error = ApiError.of(405, "Method Not Allowed", e.getMessage(), req.getRequestURI());
-            JsonSupport.write(resp, 405, error);
+            ApiError error = ApiError.of(405, "Method Not Allowed", e.getMessage(), path);
+            jsonSupport.write(resp, 405, error);
         } catch (DuplicateIdentityException e) {
-            log.warn("Conflict for {} {}: {}", req.getMethod(), req.getRequestURI(), e.getMessage());
-            ApiError error = ApiError.of(409, "Conflict", e.getMessage(), req.getRequestURI());
-            JsonSupport.write(resp, 409, error);
+            ApiError error = ApiError.of(409, "Conflict", "Сутність із таким ідентифікатором вже існує", path);
+            jsonSupport.write(resp, 409, error);
         } catch (UnsupportedMediaTypeException e) {
-            log.warn("Unsupported media type for {} {}: {}", req.getMethod(), req.getRequestURI(), e.getMessage());
-            ApiError error = ApiError.of(415, "Unsupported Media Type", e.getMessage(), req.getRequestURI());
-            JsonSupport.write(resp, 415, error);
-        } catch (Exception e) {
-            log.error("Unhandled server error for {} {}", req.getMethod(), req.getRequestURI(), e);
-            ApiError error = ApiError.of(500, "Internal Server Error", "Unexpected server error", req.getRequestURI());
-            JsonSupport.write(resp, 500, error);
+            ApiError error = ApiError.of(415, "Unsupported Media Type", "Непідтримуваний формат запиту (очікується application/json)", path);
+            jsonSupport.write(resp, 415, error);
+        } catch (Throwable t) {
+            log.error("Unhandled error while processing {} {}", req.getMethod(), path, t);
+            ApiError error = ApiError.of(500, "Internal Server Error", "Внутрішня помилка сервера", path);
+            jsonSupport.write(resp, 500, error);
         }
     }
 }

@@ -1,95 +1,87 @@
 package ua.restaurant.web;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.core.JacksonException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
-import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.ConstraintViolation;
-import jakarta.validation.Validation;
 import jakarta.validation.Validator;
-import jakarta.validation.ValidatorFactory;
+import ua.restaurant.loader.LoadResult.FieldViolation;
 import ua.restaurant.exception.UnsupportedMediaTypeException;
 import ua.restaurant.exception.ValidationException;
-import ua.restaurant.loader.LoadResult.FieldViolation;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 
-public final class JsonSupport {
+public class JsonSupport {
 
-    public static final String JSON_CONTENT_TYPE = "application/json; charset=UTF-8";
+    private final ObjectMapper mapper;
+    private final Validator validator;
 
-    private static final ObjectMapper JSON_MAPPER = createJsonMapper();
-    private static final ValidatorFactory VALIDATOR_FACTORY = Validation.buildDefaultValidatorFactory();
-    private static final Validator VALIDATOR = VALIDATOR_FACTORY.getValidator();
-
-    private JsonSupport() {
+    public JsonSupport(ObjectMapper mapper, Validator validator) {
+        this.mapper = Objects.requireNonNull(mapper, "ObjectMapper must not be null");
+        this.validator = Objects.requireNonNull(validator, "Validator must not be null");
     }
 
     public static ObjectMapper createJsonMapper() {
-        return configureMapper(new ObjectMapper());
-    }
-
-    public static ObjectMapper createYamlMapper() {
-        YAMLFactory yamlFactory = YAMLFactory.builder()
-                .disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER)
-                .build();
-        return configureMapper(new ObjectMapper(yamlFactory));
-    }
-
-    public static ObjectMapper configureMapper(ObjectMapper mapper) {
+        ObjectMapper mapper = new ObjectMapper();
         mapper.registerModule(new JavaTimeModule());
         mapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
-        mapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
         return mapper;
     }
 
-    public static <T> T readValid(HttpServletRequest req, Class<T> type) throws IOException {
-        String contentType = req.getContentType();
-        if (contentType == null || !contentType.toLowerCase().startsWith("application/json")) {
-            throw new UnsupportedMediaTypeException("Content-Type must be application/json");
-        }
+    public static ObjectMapper createYamlMapper() {
+        ObjectMapper mapper = new ObjectMapper(new YAMLFactory());
+        mapper.registerModule(new JavaTimeModule());
+        mapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        return mapper;
+    }
 
-        String body = new String(req.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        if (body.isBlank()) {
-            throw new IllegalArgumentException("Request body must not be empty");
+    public <T> T readValid(HttpServletRequest req, Class<T> type) throws IOException {
+        String contentType = req.getContentType();
+        if (contentType == null || !contentType.toLowerCase(Locale.ROOT).startsWith("application/json")) {
+            throw new UnsupportedMediaTypeException("Очікується заголовок Content-Type: application/json");
         }
 
         T parsed;
         try {
-            parsed = JSON_MAPPER.readValue(body, type);
-        } catch (JsonProcessingException e) {
-            throw new IllegalArgumentException("Malformed JSON: " + e.getOriginalMessage(), e);
+            parsed = mapper.readValue(req.getInputStream(), type);
+        } catch (JacksonException e) {
+            throw new BadRequestException("Некоректний формат JSON у тілі запиту", e);
         }
 
         if (parsed == null) {
-            throw new IllegalArgumentException("Request body must not be null");
+            throw new BadRequestException("Тіло запиту не може бути порожнім");
         }
 
-        Set<ConstraintViolation<T>> violations = VALIDATOR.validate(parsed);
+        Set<ConstraintViolation<T>> violations = validator.validate(parsed);
         if (!violations.isEmpty()) {
-            List<FieldViolation> details = violations.stream()
-                    .sorted(Comparator.comparing(v -> v.getPropertyPath().toString()))
-                    .map(v -> new FieldViolation(v.getPropertyPath().toString(), v.getMessage()))
+            List<FieldViolation> errors = violations.stream()
+                    .map(v -> {
+                        String path = v.getPropertyPath().toString();
+                        String field = path.isBlank() ? "object" : path;
+                        return new FieldViolation(field, v.getMessage());
+                    })
+                    .sorted(Comparator.comparing(FieldViolation::field))
                     .toList();
-            throw new ValidationException("Validation failed", details);
+            throw new ValidationException("Помилка валідації даних", errors);
         }
 
         return parsed;
     }
 
-    public static void write(HttpServletResponse resp, int status, Object body) throws IOException {
+    public void write(HttpServletResponse resp, int status, Object body) throws IOException {
         resp.setStatus(status);
-        resp.setContentType(JSON_CONTENT_TYPE);
         resp.setCharacterEncoding(StandardCharsets.UTF_8.name());
-        JSON_MAPPER.writeValue(resp.getOutputStream(), body);
+        resp.setContentType("application/json; charset=UTF-8");
+        mapper.writeValue(resp.getOutputStream(), body);
     }
 }

@@ -124,3 +124,16 @@ POST http://localhost:8080/api/customers
 Content-Type: text/plain
 
 {"phone": "+380504445566", "name": "Тест Текст", "email": "text@gmail.com"}
+
+### 404 Not Found для невідомого шляху
+GET http://localhost:8080/api/unknown
+
+### 405 Method Not Allowed для POST на конкретний об'єкт
+POST http://localhost:8080/api/customers/%2B380501112233
+Content-Type: application/json
+
+{
+  "phone": "+380501112233",
+  "name": "Тест",
+  "email": "test@gmail.com"
+}
